@@ -75,7 +75,7 @@ struct JobDetailView: View {
                 Spacer()
             }
             .foregroundStyle(.secondary)
-            if job.options.translator == .claude {
+            if job.options.translator == .claude || job.options.revisesContext {
                 Label("이 작업은 자막 글자만 Claude API로 보냅니다.", systemImage: "network")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -115,6 +115,9 @@ struct JobDetailView: View {
                     GridRow {
                         Text("확인하면 좋은 곳").foregroundStyle(.secondary)
                         Text(summary.flaggedCount == 0 ? "없음" : "\(summary.flaggedCount)곳")
+                    }
+                    if let revision = summary.revisionMessage {
+                        GridRow { Text("문맥 다듬기").foregroundStyle(.secondary); Text(revision) }
                     }
                     GridRow { Text("걸린 시간").foregroundStyle(.secondary); Text(Format.duration(summary.elapsed)) }
                 }
@@ -252,6 +255,21 @@ struct SetupView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Toggle("문맥 다듬기", isOn: Binding(
+                    get: { options.revisesContext },
+                    set: { value in model.setOptions(job.id) { $0.revise = value } }
+                ))
+                .help("번역이 끝난 뒤 Claude가 영상 전체 흐름을 보고 이름 표기, 호칭, 장면에 맞지 않는 번역을 고칩니다")
+                if options.revisesContext {
+                    Label(
+                        model.claudeKeySaved
+                            ? "번역이 끝나면 받아쓴 원문과 번역 글자를 Anthropic 서버로 보내 다듬습니다. 영상과 소리는 보내지 않습니다."
+                            : "문맥 다듬기에는 Claude API 키가 필요합니다. 설정(⌘,)에서 먼저 입력하세요.",
+                        systemImage: model.claudeKeySaved ? "network" : "key"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(model.claudeKeySaved ? Color.secondary : Color.orange)
+                }
                 TextField("작품명·인물명 (선택)", text: bind(\.hints), prompt: Text("예: 田中、春香、カレー食堂"))
                     .help("일본어 표기로 적어 두면 Claude 번역이 잘못 받아쓴 이름을 바로잡습니다")
             }
@@ -263,7 +281,7 @@ struct SetupView: View {
                 Button(startLabel) { model.requestStart(job.id) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(options.translator == .claude && !model.claudeKeySaved)
+                    .disabled((options.translator == .claude || options.revisesContext) && !model.claudeKeySaved)
                 if let info = job.info {
                     Text("예상 소요 시간: 약 \(Format.duration(estimate(info)))")
                         .foregroundStyle(.secondary)

@@ -56,6 +56,7 @@ public enum ReviewFlag: String, Codable, Hashable, Sendable, CaseIterable {
     case glossaryMissed     // 용어집 표기가 번역에 반영되지 않음
     case numberMismatch     // 원문과 번역의 숫자가 다름
     case culturalExpression // 의성어·말장난 등 기기 내 번역이 약한 표현
+    case contextMismatch    // 받아쓴 말이 앞뒤 흐름과 맞지 않음 (문맥 다듬기가 붙인다)
 
     public var label: String {
         switch self {
@@ -66,6 +67,7 @@ public enum ReviewFlag: String, Codable, Hashable, Sendable, CaseIterable {
         case .glossaryMissed: return "용어집 미반영"
         case .numberMismatch: return "숫자 불일치"
         case .culturalExpression: return "표현 확인 필요"
+        case .contextMismatch: return "문맥 확인 필요"
         }
     }
 }
@@ -81,6 +83,11 @@ public struct Sentence: Codable, Hashable, Sendable, Identifiable {
     public var flags: Set<ReviewFlag>
     /// 사용자가 검수 화면에서 직접 고친 번역인지 여부. 재번역 시 덮어쓰지 않는다.
     public var edited: Bool
+    /// 문맥 다듬기가 고치기 전의 번역. 되돌릴 때 쓴다. 다듬지 않은 문장은 nil이다.
+    /// 예전에 저장한 작업 기록에는 없는 값이라 옵셔널로 둔다.
+    public var previousTranslation: String?
+    /// 문맥 다듬기가 남긴 이유(고친 까닭 또는 확인이 필요한 까닭).
+    public var revisionNote: String?
 
     public init(
         id: Int, start: Double, end: Double, source: String, words: [Word] = [],
@@ -97,6 +104,23 @@ public struct Sentence: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var duration: Double { max(0, end - start) }
+
+    /// 문맥 다듬기가 번역을 고친 문장인지.
+    public var isRevised: Bool { previousTranslation != nil }
+
+    /// 문맥 다듬기가 고친 번역을 고치기 전으로 되돌린다.
+    public mutating func revertRevision() {
+        guard let previousTranslation else { return }
+        translation = previousTranslation
+        clearRevisionMarks()
+    }
+
+    /// 새로 번역하거나 사람이 직접 고친 문장에서 다듬기 흔적을 지운다.
+    public mutating func clearRevisionMarks() {
+        previousTranslation = nil
+        revisionNote = nil
+        flags.remove(.contextMismatch)
+    }
 }
 
 /// 화면에 표시되는 자막 한 개.
@@ -127,6 +151,7 @@ public enum SubKoError: LocalizedError, Equatable {
     case recognitionFailure(String)
     case translationFailure(String)
     case translatorUnavailable(String)
+    case revisionFailure(String)
     case volumeDisconnected(String)
     case outputExists(String)
     case cancelled
@@ -149,6 +174,8 @@ public enum SubKoError: LocalizedError, Equatable {
             return "번역에 실패했습니다. \(message)"
         case .translatorUnavailable(let message):
             return message
+        case .revisionFailure(let message):
+            return "문맥 다듬기에 실패했습니다. \(message)"
         case .volumeDisconnected(let path):
             return "파일이 있는 드라이브 연결이 끊겼습니다(\(path)). 다시 연결한 뒤 이어서 진행할 수 있습니다."
         case .outputExists(let name):

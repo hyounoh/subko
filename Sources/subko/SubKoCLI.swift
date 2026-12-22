@@ -71,6 +71,9 @@ struct Run: AsyncParsableCommand {
     @Option(help: "번역할 일본어 자막 파일을 직접 지정합니다.")
     var subtitleFile: String?
 
+    @Flag(help: "번역이 끝난 뒤 영상 전체 흐름을 보고 이름 표기·호칭·어색한 번역을 고칩니다. Claude API 키가 필요합니다.")
+    var revise = false
+
     @Flag(help: "엄격한 가독성 기준(한 줄 16자, 초당 12자)을 씁니다.")
     var strict = false
 
@@ -105,11 +108,14 @@ struct Run: AsyncParsableCommand {
         options.outputs = try parsedOutputs()
         options.rules = strict ? .strict : .standard
         options.overwrite = overwrite
+        options.revise = revise
         if let glossary {
             options.translation.glossary = Glossary(text: try String(contentsOfFile: glossary, encoding: .utf8))
         }
         if translator == .claude {
             printError("안내: Claude API 번역을 쓰면 자막 텍스트가 Anthropic 서버로 전송됩니다. 영상과 음성은 전송되지 않습니다.")
+        } else if revise {
+            printError("안내: 문맥 다듬기는 받아쓴 원문과 번역 글자를 Anthropic 서버로 전송합니다. 영상과 음성은 전송되지 않습니다.")
         }
 
         let store = cacheDir.map { JobStore(root: URL(fileURLWithPath: $0)) } ?? JobStore()
@@ -148,6 +154,9 @@ struct Run: AsyncParsableCommand {
                     formatDuration(result.elapsed), speed, result.report.cueCount,
                     result.report.readingSpeedCompliance * 100, result.report.flaggedCueCount
                 ))
+                if let revision = result.revision {
+                    printError("  문맥 다듬기: \(revision.message.withoutControlCharacters)")
+                }
                 if result.reusedChunks > 0 {
                     printError("  이전 작업에서 끝낸 \(result.reusedChunks)개 구간을 다시 쓰고, \(result.recognizedChunks)개 구간만 새로 인식했습니다.")
                 }

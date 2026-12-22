@@ -379,6 +379,122 @@ final class PipelineTests: XCTestCase {
         let other = try makeMedia(name: "other.mkv", seconds: 20)
         XCTAssertNotEqual(try Fingerprint.of(file: url), try Fingerprint.of(file: other))
     }
+
+    // MARK: 문맥 다듬기
+
+    private func makePipeline(_ recognizer: any SpeechRecognizer, _ translator: FakeTranslator, reviser: FakeReviser?) -> Pipeline {
+        var pipeline = makePipeline(recognizer, translator)
+        if let reviser { pipeline.makeReviser = { _ in reviser } }
+        return pipeline
+    }
+
+    private func revisingOptions() -> JobOptions {
+        var options = JobOptions()
+        options.revise = true
+        return options
+    }
+
+    func testReviseStageRunsAfterTranslationAndBeforeExport() async throws {
+        let url = try makeMedia()
+        let reviser = FakeReviser()
+        reviser.replies = [0: Revision(id: 0, action: .fix, translation: "다듬은 번역", reason: "이름 표기 통일")]
+        let stages = StageRecorder()
+        let result = try await makePipeline(FakeRecognizer(), FakeTranslator(batchSize: 10), reviser: reviser)
+            .run(url, options: revisingOptions()) { stages.add($0) }
+
+        XCTAssertEqual(try SubtitleFile.read(url: result.outputs[0])[0].text, "다듬은 번역")
+        XCTAssertEqual(result.revision?.revised, 1)
+        XCTAssertNil(result.revision?.failure)
+        XCTAssertEqual(stages.stages, [.analyze, .prepare, .recognize, .translate, .revise, .reflow, .done])
+        XCTAssertEqual(stages.fractions, stages.fractions.sorted(), "진행률은 뒤로 가지 않는다")
+        let saved = try XCTUnwrap(store.loadSentences(result.fingerprint))
+        XCTAssertEqual(saved[0].previousTranslation, "번역(台詞0です。)")
+    }
+
+    func testWithoutReviseOptionNothingIsRevised() async throws {
+        let url = try makeMedia()
+        let reviser = FakeReviser()
+        let result = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: reviser).run(url, options: JobOptions())
+        XCTAssertTrue(reviser.requests.isEmpty)
+        XCTAssertNil(result.revision)
+    }
+
+    func testRerunDoesNotReviseTheSameTranslationsTwice() async throws {
+        let url = try makeMedia()
+        let first = FakeReviser()
+        first.replies = [0: Revision(id: 0, action: .fix, translation: "다듬은 번역", reason: "")]
+        var options = revisingOptions()
+        _ = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: first).run(url, options: options)
+
+        let second = FakeReviser()
+        options.overwrite = true
+        let result = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: second).run(url, options: options)
+        XCTAssertTrue(second.requests.isEmpty)
+        XCTAssertEqual(second.guideCalls, 0)
+        XCTAssertEqual(try SubtitleFile.read(url: result.outputs[0])[0].text, "다듬은 번역")
+        XCTAssertEqual(result.revision?.revised, 1, "전에 다듬은 결과를 그대로 알려 준다")
+    }
+
+    func testTurningReviseOnLaterRevisesAnAlreadyTranslatedVideoWithoutRecognizingAgain() async throws {
+        let url = try makeMedia()
+        _ = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: nil).run(url, options: JobOptions())
+
+        let recognizer = FakeRecognizer()
+        let translator = FakeTranslator()
+        let reviser = FakeReviser()
+        reviser.replies = [0: Revision(id: 0, action: .fix, translation: "다듬은 번역", reason: "")]
+        var options = revisingOptions()
+        options.overwrite = true
+        let result = try await makePipeline(recognizer, translator, reviser: reviser).run(url, options: options)
+
+        XCTAssertTrue(recognizer.transcribed.isEmpty)
+        XCTAssertTrue(translator.requests.isEmpty)
+        XCTAssertEqual(try SubtitleFile.read(url: result.outputs[0])[0].text, "다듬은 번역")
+    }
+
+    func testReviseFailureStillWritesSubtitlesAndRetriesNextTime() async throws {
+        let url = try makeMedia()
+        let failing = FakeReviser()
+        failing.failOnCall = 1
+        var options = revisingOptions()
+        let result = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: failing).run(url, options: options)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.outputs[0].path))
+        XCTAssertEqual(try SubtitleFile.read(url: result.outputs[0])[0].text, "번역(台詞0です。)")
+        XCTAssertTrue(try XCTUnwrap(result.revision?.failure).contains("의도한 실패"))
+
+        let retry = FakeReviser()
+        options.overwrite = true
+        _ = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: retry).run(url, options: options)
+        XCTAssertFalse(retry.requests.isEmpty, "실패한 다듬기는 다음 실행에서 다시 한다")
+    }
+
+    func testReviseWithoutEngineFailsBeforeAnyRecognition() async throws {
+        let url = try makeMedia()
+        let recognizer = FakeRecognizer()
+        do {
+            _ = try await makePipeline(recognizer, FakeTranslator(), reviser: nil).run(url, options: revisingOptions())
+            XCTFail("다듬기 엔진이 없으면 시작하지 않아야 한다")
+        } catch {
+            XCTAssertTrue(recognizer.transcribed.isEmpty)
+            XCTAssertTrue(error.localizedDescription.contains("문맥 다듬기"))
+        }
+    }
+
+    func testChangingToneRetranslatesAndRevisesAgain() async throws {
+        let url = try makeMedia()
+        let first = FakeReviser()
+        first.replies = [0: Revision(id: 0, action: .fix, translation: "다듬은 번역", reason: "")]
+        var options = revisingOptions()
+        _ = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: first).run(url, options: options)
+
+        let second = FakeReviser()
+        options.overwrite = true
+        options.translation.tone = .banmal
+        let result = try await makePipeline(FakeRecognizer(), FakeTranslator(), reviser: second).run(url, options: options)
+        XCTAssertFalse(second.requests.isEmpty)
+        XCTAssertNil(result.sentences[0].previousTranslation, "새로 번역한 줄에는 예전 다듬기 흔적이 남지 않는다")
+    }
 }
 
 final class StageRecorder: @unchecked Sendable {
