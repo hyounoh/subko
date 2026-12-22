@@ -7,12 +7,13 @@ public struct ClaudeTranslator: Translator {
     public static let defaultModel = "claude-sonnet-5-5"
     public static let selectableModels = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
 
-    public let model: String
-    private let apiKey: String
-    private let endpoint: URL
-    private let session: URLSession
+    public var model: String { client.model }
+    private var client: ClaudeClient
     /// 다시 시도하기 전에 기다리는 기본 시간(초). 시도할 때마다 배로 늘린다.
-    var retryDelay: Double = 3
+    var retryDelay: Double {
+        get { client.retryDelay }
+        set { client.retryDelay = newValue }
+    }
 
     public var identifier: String { "claude:\(model)" }
     public var displayName: String { "Claude API (\(model))" }
@@ -24,14 +25,11 @@ public struct ClaudeTranslator: Translator {
         apiKey: String, model: String = ClaudeTranslator.defaultModel,
         endpoint: URL = URL(string: "https://api.anthropic.com/v1/messages")!, session: URLSession = .shared
     ) {
-        self.apiKey = apiKey
-        self.model = model
-        self.endpoint = endpoint
-        self.session = session
+        client = ClaudeClient(apiKey: apiKey, model: model, endpoint: endpoint, session: session)
     }
 
     public func prepare() async throws {
-        guard !apiKey.isEmpty else {
+        guard !client.apiKey.isEmpty else {
             throw SubKoError.translatorUnavailable("Claude API 키가 없습니다. 설정에서 키를 입력하세요.")
         }
     }
@@ -105,52 +103,20 @@ public struct ClaudeTranslator: Translator {
     ]
 
     func requestBody(for request: TranslationRequest) throws -> Data {
-        var body: [String: Any] = [:]
-        if usesServerFallback {
-            // 안전 분류기가 묶음 하나를 거절해도 작업 전체가 멈추지 않도록 서버 측 대체 모델을 켠다.
-            body["fallbacks"] = "default"
-        }
-        body.merge([
-            "model": model,
-            "max_tokens": 16000,
-            "system": [[
+        try client.body(
+            system: [[
                 "type": "text",
                 "text": Self.systemPrompt(options: request.options),
                 "cache_control": ["type": "ephemeral"],
-            ] as [String: Any]],
-            "messages": [["role": "user", "content": try Self.userContent(for: request)]],
-            "output_config": ["format": ["type": "json_schema", "schema": Self.outputSchema] as [String: Any]],
-        ]) { _, new in new }
-        return try JSONSerialization.data(withJSONObject: body)
+            ]],
+            user: try Self.userContent(for: request),
+            schema: Self.outputSchema
+        )
     }
 
-    /// 서버 측 대체(fallbacks)는 Opus 5.5와 Sonnet 5.5에서만 쓴다. Haiku 5.5는 지원하지 않는다.
-    var usesServerFallback: Bool {
-        model.hasPrefix("claude-opus-5-5") || model.hasPrefix("claude-sonnet-5-5")
-    }
+    var usesServerFallback: Bool { client.usesServerFallback }
 
     // MARK: 호출
-
-    private struct Response: Decodable {
-        struct Block: Decodable {
-            var type: String
-            var text: String?
-        }
-        struct StopDetails: Decodable {
-            var category: String?
-        }
-        var content: [Block]?
-        var stop_reason: String?
-        var stop_details: StopDetails?
-    }
-
-    private struct APIError: Decodable {
-        struct Detail: Decodable {
-            var type: String?
-            var message: String?
-        }
-        var error: Detail?
-    }
 
     private struct Output: Decodable {
         struct Entry: Decodable {
@@ -161,66 +127,44 @@ public struct ClaudeTranslator: Translator {
     }
 
     public func translate(_ request: TranslationRequest) async throws -> [Int: String] {
-        var urlRequest = URLRequest(url: endpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 600
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        urlRequest.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-        if usesServerFallback {
-            urlRequest.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        do {
+            return try Self.decode(try await client.send(try requestBody(for: request)))
+        } catch let failure as ClaudeClient.Failure {
+            throw Self.error(for: failure)
         }
-        urlRequest.httpBody = try requestBody(for: request)
-
-        var lastError: Error = SubKoError.translationFailure("알 수 없는 오류")
-        for attempt in 0..<3 {
-            try Task.checkCancellation()
-            if attempt > 0 {
-                try await Task.sleep(nanoseconds: UInt64(Double(attempt) * retryDelay * 1_000_000_000))
-            }
-            let data: Data
-            let response: URLResponse
-            do {
-                (data, response) = try await session.data(for: urlRequest)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = SubKoError.translationFailure("네트워크 연결을 확인하세요. (\(error.localizedDescription))")
-                continue
-            }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                let message = (try? JSONDecoder().decode(APIError.self, from: data))?.error?.message ?? "HTTP \(status)"
-                switch status {
-                case 401, 403:
-                    throw SubKoError.translatorUnavailable("Claude API 키가 올바르지 않거나 권한이 없습니다. 설정에서 키를 확인하세요.")
-                case 429, 500...599:
-                    lastError = SubKoError.translationFailure("Claude API가 잠시 요청을 받지 못했습니다. (\(message))")
-                    continue
-                default:
-                    throw SubKoError.translationFailure("Claude API 오류: \(message)")
-                }
-            }
-            return try Self.parse(data, expected: request.items.count)
-        }
-        throw lastError
     }
 
     static func parse(_ data: Data, expected: Int) throws -> [Int: String] {
-        let response = try JSONDecoder().decode(Response.self, from: data)
-        switch response.stop_reason {
-        case "refusal":
-            throw SubKoError.translationFailure("Claude가 이 구간의 번역을 거절했습니다(\(response.stop_details?.category ?? "사유 미상")). 기기 내 번역으로 바꿔 다시 시도할 수 있습니다.")
-        case "max_tokens":
-            throw SubKoError.translationFailure("번역 결과가 너무 길어 잘렸습니다.")
-        default:
-            break
+        do {
+            return try decode(try ClaudeClient.text(in: data))
+        } catch let failure as ClaudeClient.Failure {
+            throw error(for: failure)
         }
-        guard let text = response.content?.first(where: { $0.type == "text" })?.text,
-              let output = try? JSONDecoder().decode(Output.self, from: Data(text.utf8))
-        else {
-            throw SubKoError.translationFailure("Claude의 응답을 읽지 못했습니다.")
+    }
+
+    private static func decode(_ text: String) throws -> [Int: String] {
+        guard let output = try? JSONDecoder().decode(Output.self, from: Data(text.utf8)) else {
+            throw ClaudeClient.Failure.unreadable
         }
         return Dictionary(output.translations.map { ($0.id, $0.ko) }, uniquingKeysWith: { _, new in new })
+    }
+
+    private static func error(for failure: ClaudeClient.Failure) -> SubKoError {
+        switch failure {
+        case .badKey:
+            return .translatorUnavailable("Claude API 키가 올바르지 않거나 권한이 없습니다. 설정에서 키를 확인하세요.")
+        case .network(let detail):
+            return .translationFailure("네트워크 연결을 확인하세요. (\(detail))")
+        case .busy(let message):
+            return .translationFailure("Claude API가 잠시 요청을 받지 못했습니다. (\(message))")
+        case .rejected(let message):
+            return .translationFailure("Claude API 오류: \(message)")
+        case .refused(let category):
+            return .translationFailure("Claude가 이 구간의 번역을 거절했습니다(\(category ?? "사유 미상")). 기기 내 번역으로 바꿔 다시 시도할 수 있습니다.")
+        case .truncated:
+            return .translationFailure("번역 결과가 너무 길어 잘렸습니다.")
+        case .unreadable:
+            return .translationFailure("Claude의 응답을 읽지 못했습니다.")
+        }
     }
 }

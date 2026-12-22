@@ -50,6 +50,15 @@ private struct TranslationSettings: View {
                     .font(.caption)
                 }
             }
+            Section("문맥 다듬기") {
+                Toggle("번역이 끝나면 영상 전체 흐름을 보고 다듬기", isOn: Binding(
+                    get: { model.settings.defaults.revisesContext },
+                    set: { model.settings.defaults.revise = $0 }
+                ))
+                Text("이름 표기, 호칭, 장면에 맞지 않는 번역을 Claude가 고칩니다. 기기 내 번역과 함께 쓸 수 있고, Claude API 키가 필요합니다. 받아쓴 원문과 번역 글자만 전송합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Claude API") {
                 HStack {
                     SecureField("API 키", text: $keyDraft, prompt: Text(model.claudeKeySaved ? "저장됨 (바꾸려면 새 키 입력)" : "sk-ant-…"))

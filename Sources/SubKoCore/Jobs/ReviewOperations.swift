@@ -5,6 +5,7 @@ extension Pipeline {
     /// 시작 전에 보여줄 예상 소요 시간(초). 실행 중에는 실측 속도로 바뀐다.
     public static func estimatedSeconds(duration: Double, options: JobOptions) -> Double {
         let translation = duration * (options.translator == .claude ? 0.02 : 0.004)
+            + (options.revisesContext ? duration * 0.02 : 0)
         guard options.source.isRecognition else { return max(5, translation) }
         return max(10, duration * options.preset.estimatedRealtimeFactor + translation)
     }
@@ -18,6 +19,30 @@ extension Pipeline {
             let result = try await TranslationRunner(translator: translator, options: translation).run(sentences, only: ids)
             try store.saveSentences(result, fingerprint: fingerprint)
             return result
+        } catch is CancellationError {
+            throw SubKoError.cancelled
+        }
+    }
+
+    /// 이미 번역한 문장 전체를 영상 흐름에 비추어 다듬는다. 받아쓰기와 번역은 다시 하지 않는다.
+    /// 도중에 실패하면 그때까지 고친 결과를 저장하고, 요약에 실패 까닭을 담아 돌려준다.
+    public func reviseContext(
+        _ sentences: [Sentence], options: JobOptions, fingerprint: String,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws -> (sentences: [Sentence], summary: RevisionSummary) {
+        do {
+            let reviser = try contextReviser(for: options)
+            var translation = options.translation
+            translation.sourceHints = options.hints.trimmingCharacters(in: .whitespacesAndNewlines)
+            let (result, summary) = try await RevisionRunner(reviser: reviser, options: translation).run(sentences) { _, fraction in
+                progress(fraction)
+            }
+            try store.saveSentences(result, fingerprint: fingerprint)
+            if summary.failure == nil, var state = store.loadState(fingerprint) {
+                state.revisionKey = Self.revisionKey(reviser: reviser, translationKey: state.translationKey, sentences: result)
+                try store.save(state)
+            }
+            return (result, summary)
         } catch is CancellationError {
             throw SubKoError.cancelled
         }

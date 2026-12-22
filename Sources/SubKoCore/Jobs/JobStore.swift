@@ -64,8 +64,12 @@ public struct JobOptions: Codable, Hashable, Sendable {
     public var outputs: Set<OutputKind> = [.korean]
     /// 같은 이름의 자막 파일이 있을 때 덮어쓸지 여부.
     public var overwrite = false
+    /// 번역 뒤에 영상 전체 흐름을 보고 번역을 다듬을지. 저장해 둔 예전 설정에는 없는 값이라 옵셔널로 둔다.
+    public var revise: Bool?
 
     public init() {}
+
+    public var revisesContext: Bool { revise ?? false }
 
     /// 다른 파일의 설정을 그대로 따른다. 파일마다 다른 것(자막 원본, 오디오 트랙, 덮어쓰기 허용)은 바꾸지 않는다.
     public func adoptingSharedSettings(from template: JobOptions) -> JobOptions {
@@ -95,6 +99,9 @@ public struct JobState: Codable, Sendable {
     public var recognitionComplete = false
     /// 번역이 어떤 조건(제공자·말투·용어집)으로 만들어졌는지.
     public var translationKey: String = ""
+    /// 문맥 다듬기를 어떤 조건(엔진·번역 조건·원문)으로 끝냈는지. 같으면 다시 다듬지 않는다.
+    /// 예전 작업 기록에는 없는 값이다. 옵셔널이 아니면 그 기록을 읽지 못해 받아쓴 결과를 버리게 된다.
+    public var revisionKey: String?
     public var updatedAt = Date()
 
     public struct ChunkRecord: Codable, Sendable, Hashable {

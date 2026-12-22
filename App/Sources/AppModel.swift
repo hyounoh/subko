@@ -33,6 +33,8 @@ struct JobSummary: Codable, Hashable {
     var flaggedCount: Int
     var elapsed: Double
     var reusedChunks: Int
+    /// 문맥 다듬기 결과 한 줄 요약. 다듬기를 켜지 않았거나 예전 기록이면 nil.
+    var revisionMessage: String?
 }
 
 struct JobItem: Identifiable, Codable, Hashable {
@@ -396,7 +398,8 @@ final class AppModel: ObservableObject {
                         cueCount: result.report.cueCount,
                         readingSpeedCompliance: result.report.readingSpeedCompliance,
                         flaggedCount: result.report.flaggedCueCount + result.sentences.filter { !$0.flags.isEmpty }.count,
-                        elapsed: result.elapsed, reusedChunks: result.reusedChunks
+                        elapsed: result.elapsed, reusedChunks: result.reusedChunks,
+                        revisionMessage: result.revision?.message
                     )
                 }
             } catch {
@@ -461,6 +464,9 @@ final class AppModel: ObservableObject {
             job.summary?.cueCount = report.cueCount
             job.summary?.readingSpeedCompliance = report.readingSpeedCompliance
             job.summary?.flaggedCount = report.flaggedCueCount + sentences.filter { !$0.flags.isEmpty }.count
+            if sentences.contains(where: { $0.isRevised || $0.flags.contains(.contextMismatch) }) || job.summary?.revisionMessage != nil {
+                job.summary?.revisionMessage = RevisionSummary(of: sentences).message
+            }
         }
     }
 

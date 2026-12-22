@@ -61,6 +61,32 @@ final class ReviewOperationsTests: XCTestCase {
         XCTAssertEqual(result[1].start, 10.0, accuracy: 0.01, "구간 시작 오프셋이 반영돼야 한다")
         XCTAssertEqual(translator.requests.flatMap { $0.items.map(\.id) }, [4], "새 문장만 번역한다")
     }
+
+    func testReviseContextSavesResultAndRemembersItWasDone() async throws {
+        let reviser = FakeReviser()
+        reviser.replies = [1: Revision(id: 1, action: .fix, translation: "다듬은 둘", reason: "이름 표기 통일")]
+        var pipeline = Pipeline(store: store, makeRecognizer: { _ in FakeRecognizer() }, makeTranslator: { _ in FakeTranslator() })
+        pipeline.makeReviser = { _ in reviser }
+        try store.save(JobState(fingerprint: "abc", sourcePath: "/a.mkv", duration: 30))
+        let progress = ProgressBox()
+        let (result, summary) = try await pipeline.reviseContext(sentences, options: JobOptions(), fingerprint: "abc") { progress.add($0) }
+
+        XCTAssertEqual(result.map(\.translation), ["하나", "다듬은 둘", "셋", "넷"])
+        XCTAssertEqual(summary.revised, 1)
+        XCTAssertEqual(store.loadSentences("abc")?[1].translation, "다듬은 둘")
+        XCTAssertEqual(progress.values.last, 1)
+        XCTAssertNotNil(store.loadState("abc")?.revisionKey)
+    }
+
+    func testReviseContextWithoutEngineExplainsWhy() async {
+        let pipeline = Pipeline(store: store, makeRecognizer: { _ in FakeRecognizer() }, makeTranslator: { _ in FakeTranslator() })
+        do {
+            _ = try await pipeline.reviseContext(sentences, options: JobOptions(), fingerprint: "abc")
+            XCTFail("실패해야 한다")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("문맥 다듬기"))
+        }
+    }
 }
 
 final class RangeRecognizer: SpeechRecognizer, @unchecked Sendable {

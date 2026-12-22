@@ -5,6 +5,7 @@ public enum Stage: String, Codable, Sendable, CaseIterable {
     case prepare
     case recognize
     case translate
+    case revise
     case reflow
     case done
 
@@ -15,6 +16,7 @@ public enum Stage: String, Codable, Sendable, CaseIterable {
         case .prepare: return "인식 준비 중"
         case .recognize: return "음성 받아쓰는 중"
         case .translate: return "한국어로 옮기는 중"
+        case .revise: return "앞뒤 흐름에 맞게 고치는 중"
         case .reflow: return "자막 다듬는 중"
         case .done: return "완료"
         }
@@ -40,6 +42,8 @@ public struct JobResult: Sendable {
     public var recognizedChunks: Int
     public var reusedChunks: Int
     public var mediaDuration: Double
+    /// 문맥 다듬기 결과. 다듬기를 켜지 않았으면 nil.
+    public var revision: RevisionSummary?
 }
 
 /// 분석 → 추출 → 인식 → 번역 → 재구성 → 내보내기를 한 번에 수행한다.
@@ -48,6 +52,8 @@ public struct Pipeline: Sendable {
     public var store: JobStore
     public var makeRecognizer: @Sendable (ModelPreset) -> any SpeechRecognizer
     public var makeTranslator: @Sendable (JobOptions) throws -> any Translator
+    /// 문맥 다듬기 엔진. 없으면 다듬기를 켠 작업은 시작하지 않는다.
+    public var makeReviser: (@Sendable (JobOptions) throws -> any ContextReviser)?
     public var chunkOptions = AudioChunker.Options()
     /// 모델 다운로드 외에 캐시와 결과물에 필요한 여유 공간(MB).
     public var workingSpaceMB = 200
@@ -84,6 +90,8 @@ public struct Pipeline: Sendable {
         if !options.overwrite, let existing = Exporter.existingOutputs(for: url, kinds: options.outputs).first {
             throw SubKoError.outputExists(existing.lastPathComponent)
         }
+        // 다듬기를 켰는데 쓸 수 없으면, 오래 걸리는 받아쓰기를 시작하기 전에 알린다.
+        let reviser = options.revisesContext ? try contextReviser(for: options) : nil
         let fingerprint = try Fingerprint.of(file: url)
         var state = store.loadState(fingerprint)
             ?? JobState(fingerprint: fingerprint, sourcePath: url.path, duration: info.duration)
@@ -128,8 +136,10 @@ public struct Pipeline: Sendable {
             try store.save(state)
             try store.saveSentences(sentences, fingerprint: fingerprint)
         }
+        // 번역과 다듬기가 나눠 쓰는 진행률 구간. 다듬기를 켜면 뒤쪽 40%를 다듬기에 준다.
         let translateBase = options.source.isRecognition ? 0.88 : 0.05
-        let translateSpan = options.source.isRecognition ? 0.10 : 0.92
+        let textSpan = options.source.isRecognition ? 0.10 : 0.92
+        let translateSpan = reviser == nil ? textSpan : textSpan * 0.6
         let translateStarted = Date()
         progress(JobProgress(stage: .translate, fraction: translateBase, remaining: nil, detail: translator.displayName))
         let runner = TranslationRunner(translator: translator, options: translation)
@@ -146,6 +156,33 @@ public struct Pipeline: Sendable {
         try store.saveSentences(sentences, fingerprint: fingerprint)
         try Task.checkCancellation()
 
+        // 문맥 다듬기
+        var revision: RevisionSummary?
+        if let reviser {
+            let key = Self.revisionKey(reviser: reviser, translationKey: translationKey, sentences: sentences)
+            if state.revisionKey == key {
+                revision = RevisionSummary(of: sentences)
+            } else {
+                let reviseBase = translateBase + translateSpan
+                let reviseSpan = textSpan - translateSpan
+                progress(JobProgress(stage: .revise, fraction: reviseBase, remaining: nil, detail: reviser.displayName))
+                let (revised, summary) = try await RevisionRunner(reviser: reviser, options: translation).run(sentences) { _, fraction in
+                    progress(JobProgress(
+                        stage: .revise, fraction: reviseBase + reviseSpan * fraction, remaining: nil, detail: reviser.displayName
+                    ))
+                }
+                sentences = revised
+                revision = summary
+                try store.saveSentences(sentences, fingerprint: fingerprint)
+                // 실패한 다듬기는 끝낸 것으로 적지 않아, 다음 실행에서 다시 한다. 자막은 지금 상태로 내보낸다.
+                if summary.failure == nil {
+                    state.revisionKey = key
+                    try store.save(state)
+                }
+            }
+            try Task.checkCancellation()
+        }
+
         // 재구성과 내보내기
         progress(JobProgress(stage: .reflow, fraction: 0.98, remaining: 1, detail: ""))
         let outputs = try Exporter.export(sentences, for: url, kinds: options.outputs, rules: options.rules)
@@ -156,8 +193,24 @@ public struct Pipeline: Sendable {
         return JobResult(
             fingerprint: fingerprint, outputs: outputs, sentences: sentences, report: report,
             elapsed: Date().timeIntervalSince(started), recognizedChunks: recognized, reusedChunks: reused,
-            mediaDuration: info.duration
+            mediaDuration: info.duration, revision: revision
         )
+    }
+
+    // MARK: 문맥 다듬기
+
+    func contextReviser(for options: JobOptions) throws -> any ContextReviser {
+        guard let makeReviser else {
+            throw SubKoError.translatorUnavailable("문맥 다듬기를 쓸 수 없습니다. Claude API 키를 설정했는지 확인하세요.")
+        }
+        return try makeReviser(options)
+    }
+
+    /// 같은 원문과 같은 번역 조건으로 이미 다듬었는지 알아보는 키.
+    /// 번역 글은 넣지 않는다. 다듬고 나면 번역이 바뀌므로, 넣으면 실행할 때마다 다시 다듬게 된다.
+    static func revisionKey(reviser: any ContextReviser, translationKey: String, sentences: [Sentence]) -> String {
+        let sources = sentences.map { "\($0.id):\($0.source)" }.joined(separator: "\n")
+        return "\(reviser.identifier)|\(translationKey)|\(Fingerprint.hex(of: Data(sources.utf8), length: 12))"
     }
 
     // MARK: 이미 있는 자막

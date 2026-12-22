@@ -7,6 +7,7 @@ final class ReviewModel: ObservableObject {
     @Published var sentences: [Sentence] = []
     @Published var selection: Set<Int> = []
     @Published var onlyFlagged = false
+    @Published var onlyRevised = false
     @Published var shiftMilliseconds = 0
     @Published var busyMessage: String?
     @Published var notice: String?
@@ -27,10 +28,13 @@ final class ReviewModel: ObservableObject {
     }
 
     var visible: [Sentence] {
-        onlyFlagged ? sentences.filter { !(flags[$0.id] ?? []).isEmpty } : sentences
+        sentences.filter { sentence in
+            (!onlyFlagged || !(flags[sentence.id] ?? []).isEmpty) && (!onlyRevised || sentence.isRevised)
+        }
     }
 
     var flaggedCount: Int { flags.values.filter { !$0.isEmpty }.count }
+    var revisedCount: Int { sentences.filter(\.isRevised).count }
 
     func refreshFlags() {
         var result = Dictionary(uniqueKeysWithValues: sentences.map { ($0.id, $0.flags) })
@@ -47,7 +51,8 @@ final class ReviewModel: ObservableObject {
         guard let index = sentences.firstIndex(where: { $0.id == id }), sentences[index].translation != text else { return }
         sentences[index].translation = text
         sentences[index].edited = true
-        // 사람이 확인한 문장이므로 번역 관련 표시는 지운다.
+        // 사람이 확인한 문장이므로 다듬기 흔적과 번역 관련 표시는 지운다.
+        sentences[index].clearRevisionMarks()
         sentences[index].flags.subtract([.glossaryMissed, .numberMismatch, .culturalExpression, .empty, .lowConfidence])
         scheduleSave()
     }
@@ -130,6 +135,41 @@ final class ReviewModel: ObservableObject {
         }
     }
 
+    /// 영상 전체 흐름을 보고 번역을 다듬는다. 받아쓰기와 번역은 다시 하지 않는다.
+    func reviseContext(options: JobOptions) {
+        guard let fingerprint = job.fingerprint, !sentences.isEmpty else { return }
+        flush()
+        let current = sentences
+        let pipeline = pipeline
+        let working = "영상 전체 흐름을 보고 다듬는 중…"
+        busyMessage = working
+        task = Task {
+            do {
+                let (result, summary) = try await pipeline.reviseContext(current, options: options, fingerprint: fingerprint) { fraction in
+                    Task { @MainActor [weak self] in
+                        // 끝난 뒤에 늦게 도착한 진행률이 안내 창을 다시 띄우지 않게 한다.
+                        guard let self, self.busyMessage != nil else { return }
+                        self.busyMessage = "\(working) \(Int(fraction * 100))%"
+                    }
+                }
+                sentences = result
+                selection = []
+                refreshFlags()
+                notice = summary.message
+            } catch {
+                notice = error.localizedDescription
+            }
+            busyMessage = nil
+        }
+    }
+
+    /// 문맥 다듬기가 고친 번역 한 줄을 고치기 전으로 되돌린다.
+    func revertRevision(_ id: Int) {
+        guard let index = sentences.firstIndex(where: { $0.id == id }), sentences[index].isRevised else { return }
+        sentences[index].revertRevision()
+        scheduleSave()
+    }
+
     func cancel() {
         task?.cancel()
     }
@@ -141,6 +181,7 @@ struct ReviewView: View {
     @StateObject private var model: ReviewModel
     @State private var showGlossary = false
     @State private var glossaryDraft = ""
+    @State private var confirmRevise = false
 
     init(job: JobItem) {
         _model = StateObject(wrappedValue: ReviewModel(job: job, pipeline: Engines.pipeline()))
@@ -163,9 +204,11 @@ struct ReviewView: View {
             } else {
                 List(selection: $model.selection) {
                     ForEach(model.visible) { sentence in
-                        ReviewRow(sentence: sentence, flags: model.flags[sentence.id] ?? []) { text in
-                            model.setTranslation(text, for: sentence.id)
-                        }
+                        ReviewRow(
+                            sentence: sentence, flags: model.flags[sentence.id] ?? [],
+                            commit: { text in model.setTranslation(text, for: sentence.id) },
+                            revert: { model.revertRevision(sentence.id) }
+                        )
                         .tag(sentence.id)
                     }
                 }
@@ -187,6 +230,12 @@ struct ReviewView: View {
             }
         }
         .sheet(isPresented: $showGlossary) { glossarySheet }
+        .alert("자막 글자 전체를 Claude API로 보낼까요?", isPresented: $confirmRevise) {
+            Button("다듬기") { model.reviseContext(options: currentOptions) }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("받아쓴 원문과 번역 글자를 보내 영상 전체 흐름에 맞게 고칩니다. 영상과 소리는 보내지 않습니다. 직접 고친 줄은 건드리지 않고, 고친 줄은 하나씩 되돌릴 수 있습니다.")
+        }
     }
 
     private var toolbar: some View {
@@ -194,11 +243,16 @@ struct ReviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("자막 검수")
                     .font(.headline)
-                Text("\(model.sentences.count)줄 중 확인하면 좋은 곳 \(model.flaggedCount)곳")
+                Text("\(model.sentences.count)줄 중 확인하면 좋은 곳 \(model.flaggedCount)곳"
+                     + (model.revisedCount > 0 ? " · 다듬은 곳 \(model.revisedCount)곳" : ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if model.revisedCount > 0 || model.onlyRevised {
+                Toggle("다듬은 줄만", isOn: $model.onlyRevised)
+                    .toggleStyle(.checkbox)
+            }
             Toggle("확인 필요한 줄만", isOn: $model.onlyFlagged)
                 .toggleStyle(.checkbox)
             Button("용어집…") {
@@ -208,6 +262,11 @@ struct ReviewView: View {
             Button("다시 번역") { model.retranslateSelection(options: currentOptions) }
                 .disabled(model.selection.isEmpty)
                 .help("선택한 줄만 지금 설정(용어집·말투)으로 다시 번역합니다")
+            Button("문맥 다듬기") { confirmRevise = true }
+                .disabled(!app.claudeKeySaved || model.sentences.isEmpty)
+                .help(app.claudeKeySaved
+                    ? "영상 전체 흐름을 보고 이름 표기, 호칭, 장면에 맞지 않는 번역을 고칩니다"
+                    : "설정(⌘,)에서 Claude API 키를 먼저 입력하세요")
             if model.job.options.source.isRecognition {
                 Button("다시 받아쓰기") { model.rerecognizeSelection(options: currentOptions) }
                     .disabled(model.selection.isEmpty)
@@ -282,12 +341,14 @@ private struct ReviewRow: View {
     let sentence: Sentence
     let flags: Set<ReviewFlag>
     let commit: (String) -> Void
+    let revert: () -> Void
     @State private var draft: String
 
-    init(sentence: Sentence, flags: Set<ReviewFlag>, commit: @escaping (String) -> Void) {
+    init(sentence: Sentence, flags: Set<ReviewFlag>, commit: @escaping (String) -> Void, revert: @escaping () -> Void) {
         self.sentence = sentence
         self.flags = flags
         self.commit = commit
+        self.revert = revert
         _draft = State(initialValue: sentence.translation)
     }
 
@@ -320,6 +381,27 @@ private struct ReviewRow: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+                if let previous = sentence.previousTranslation {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("다듬음")
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.2), in: Capsule())
+                        Text("이전: \(previous)" + (sentence.revisionNote.map { $0.isEmpty ? "" : " · \($0)" } ?? ""))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        Button("되돌리기", action: revert)
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .accessibilityLabel("다듬기 전 번역으로 되돌리기: \(previous)")
+                    }
+                } else if flags.contains(.contextMismatch), let note = sentence.revisionNote, !note.isEmpty {
+                    Text("\(note) 이 줄을 골라 '다시 받아쓰기'로 확인해 보세요.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

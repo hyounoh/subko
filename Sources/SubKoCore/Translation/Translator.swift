@@ -81,6 +81,7 @@ public struct TranslationRunner: Sendable {
                 let text = (translated[result[index].id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 result[index].translation = text
                 result[index].edited = false
+                result[index].clearRevisionMarks()
                 result[index].flags = flags(for: result[index])
             }
             done += batch.count
