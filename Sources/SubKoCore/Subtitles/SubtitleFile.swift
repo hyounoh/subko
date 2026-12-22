@@ -4,8 +4,12 @@ import Foundation
 public enum SubtitleFile {
     // MARK: 타임코드
 
+    /// 다루는 가장 큰 시각(100시간). 이보다 큰 값은 읽을 때 버리고, 쓸 때 여기에 맞춘다.
+    public static let maxSeconds: Double = 360_000
+
     public static func timecode(_ seconds: Double, separator: Character = ",") -> String {
-        let totalMillis = max(0, Int((seconds * 1000).rounded()))
+        let clamped = seconds.isNaN ? 0 : min(max(0, seconds), maxSeconds)
+        let totalMillis = Int((clamped * 1000).rounded())
         let ms = totalMillis % 1000
         let s = (totalMillis / 1000) % 60
         let m = (totalMillis / 60_000) % 60
@@ -19,10 +23,20 @@ public enum SubtitleFile {
         guard parts.count == 2 || parts.count == 3 else { return nil }
         var total = 0.0
         for part in parts {
-            guard let value = Double(part) else { return nil }
+            guard isPlainNumber(part), let value = Double(part) else { return nil }
             total = total * 60 + value
         }
+        guard total <= maxSeconds else { return nil }
         return total
+    }
+
+    /// ASCII 숫자와 소수점 하나만 받는다. `Double`이 받아 주는 inf, nan, 지수, 부호, 16진수를 막는다.
+    private static func isPlainNumber(_ part: Substring) -> Bool {
+        let pieces = part.split(separator: ".", omittingEmptySubsequences: false)
+        guard pieces.count == 1 || pieces.count == 2 else { return false }
+        return pieces.allSatisfy { piece in
+            !piece.isEmpty && piece.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        }
     }
 
     // MARK: 쓰기
@@ -68,7 +82,7 @@ public enum SubtitleFile {
             else { continue }
             let textLines = lines[(timingIndex + 1)...]
                 .map(stripTags)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .map { $0.withoutControlCharacters.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             guard !textLines.isEmpty else { continue }
             cues.append(Cue(start: start, end: end, lines: Array(textLines)))

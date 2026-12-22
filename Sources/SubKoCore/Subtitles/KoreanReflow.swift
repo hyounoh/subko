@@ -60,7 +60,8 @@ public enum KoreanReflow {
     static func split(text: String, start: Double, end: Double, id: Int, rules: SubtitleRules) -> [Cue] {
         let tokens = text.split(separator: " ").map(String.init)
         let width = TextMetrics.width(text)
-        let duration = max(0.01, end - start)
+        let span = end - start
+        let duration = span.isFinite ? min(max(0.01, span), SubtitleFile.maxSeconds) : 0.01
         let byWidth = Int((width / rules.capacity).rounded(.up))
         // 길게 이어지는 발화는 읽을 분량이 충분할 때만 시간 기준으로 나눈다.
         let byDuration = TextMetrics.readingUnits(text) >= rules.lineLength

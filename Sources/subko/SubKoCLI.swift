@@ -125,15 +125,15 @@ struct Run: AsyncParsableCommand {
                     let info = try MediaProbe.probe(url)
                     if let track = info.preferredSubtitleTrack {
                         jobOptions.source = .embedded(trackIndex: track.index)
-                        printError("내장 자막(\(track.displayName))을 번역합니다.")
+                        printError("내장 자막(\(track.displayName.withoutControlCharacters))을 번역합니다.")
                     } else if let sidecar = info.sidecarSubtitles.first {
                         jobOptions.source = .sidecar(path: sidecar.path)
-                        printError("자막 파일 \(sidecar.lastPathComponent)을 번역합니다.")
+                        printError("자막 파일 \(sidecar.lastPathComponent.withoutControlCharacters)을 번역합니다.")
                     } else {
                         printError("쓸 수 있는 일본어 자막이 없어 음성 인식으로 진행합니다.")
                     }
                 }
-                printError("▶ \(url.lastPathComponent)")
+                printError("▶ \(url.lastPathComponent.withoutControlCharacters)")
                 let result = try await pipeline.run(url, options: jobOptions) { progress in
                     var line = String(format: "\r  %@ %3d%%", progress.stage.label, Int(progress.fraction * 100))
                     if let remaining = progress.remaining, remaining > 1 { line += " · 남은 시간 약 \(formatDuration(remaining))" }
@@ -153,7 +153,7 @@ struct Run: AsyncParsableCommand {
                 }
             } catch {
                 printError("")
-                printError("  실패: \(error.localizedDescription)")
+                printError("  실패: \(error.localizedDescription.withoutControlCharacters)")
                 failures += 1
             }
         }
@@ -242,18 +242,18 @@ struct Probe: ParsableCommand {
         print("오디오 트랙:")
         for track in info.audioTracks {
             let mark = track.index == info.preferredAudioTrack?.index ? " ← 기본 선택" : ""
-            print("  [\(track.index)] \(track.displayName) (\(track.codec))\(mark)")
+            print("  [\(track.index)] \(track.displayName.withoutControlCharacters) (\(track.codec.withoutControlCharacters))\(mark)")
         }
         if info.audioTracks.isEmpty { print("  없음") }
         print("내장 자막:")
         for track in info.subtitleTracks {
             let mark = track.index == info.preferredSubtitleTrack?.index ? " ← 번역만 하기 가능" : ""
-            print("  [\(track.index)] \(track.displayName) (\(track.codec))\(mark)")
+            print("  [\(track.index)] \(track.displayName.withoutControlCharacters) (\(track.codec.withoutControlCharacters))\(mark)")
         }
         if info.subtitleTracks.isEmpty { print("  없음") }
         if !info.sidecarSubtitles.isEmpty {
             print("옆에 있는 자막 파일:")
-            for url in info.sidecarSubtitles { print("  \(url.lastPathComponent)") }
+            for url in info.sidecarSubtitles { print("  \(url.lastPathComponent.withoutControlCharacters)") }
         }
     }
 }
@@ -289,7 +289,7 @@ struct Check: ParsableCommand {
                      report.cueCount, report.readingSpeedCompliance * 100, report.flaggedCueCount))
         for issue in report.issues {
             let cue = cues[issue.cueIndex]
-            print("  #\(issue.cueIndex + 1) \(SubtitleFile.timecode(cue.start)) \(issue.flag.label): \(issue.detail) — \(cue.lines.joined(separator: " / "))")
+            print("  #\(issue.cueIndex + 1) \(SubtitleFile.timecode(cue.start)) \(issue.flag.label): \(issue.detail.withoutControlCharacters) — \(cue.lines.joined(separator: " / ").withoutControlCharacters)")
         }
     }
 }
