@@ -1,0 +1,32 @@
+name: SubKo
+options:
+  bundleIdPrefix: com.subko
+  deploymentTarget:
+    macOS: "15.0"
+  developmentLanguage: ko
+packages:
+  SubKo:
+    path: .
+targets:
+  SubKoApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+    dependencies:
+      - package: SubKo
+        product: SubKoCore
+      - package: SubKo
+        product: SubKoEngines
+    settings:
+      base:
+        PRODUCT_NAME: SubKo
+        PRODUCT_BUNDLE_IDENTIFIER: com.subko.app
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/Resources/Info.plist

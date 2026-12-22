@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+# 품질 스파이크 산출물(샘플 음성·인식 결과)은 다시 만들 수 있다
+Spike/samples/*.aiff
+Spike/samples/*.wav
+Spike/samples/*.mkv
+Spike/out/
+# 비밀 정보
+.env*
