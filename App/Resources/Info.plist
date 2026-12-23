@@ -23,7 +23,7 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.video</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>개인용 도구</string>
+	<string>Copyright © 2026 hyounoh. MIT License.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

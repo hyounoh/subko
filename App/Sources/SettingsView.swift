@@ -218,6 +218,7 @@ private struct RecognitionSettings: View {
 private struct AboutSettings: View {
     private let notices: [(name: String, license: String, note: String)] = [
         ("WhisperKit (Argmax)", "MIT", "기기 내 음성 인식"),
+        ("swift-transformers (Hugging Face)", "Apache 2.0", "WhisperKit에 들어 있는 글자 처리 코드"),
         ("Whisper 모델 (OpenAI)", "MIT", "large-v3, large-v3-turbo의 Core ML 변환본"),
         ("swift-argument-parser (Apple)", "Apache 2.0", "명령줄 도구"),
         ("FFmpeg", "LGPL/GPL", "앱에 포함하지 않고, 이 맥에 설치된 것을 실행합니다"),
